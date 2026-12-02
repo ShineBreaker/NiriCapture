@@ -70,10 +70,16 @@ QString program(const char* name) {
     return {};
 }
 QJsonArray windowSources() {
-    const auto hyprctl = program("hyprctl");
-    if (hyprctl.isEmpty()) return {};
+#ifdef HYPRCAPTURE_NIRI
+    const auto executable = program("niri");
+    const QStringList args{"msg", "--json", "windows"};
+#else
+    const auto executable = program("hyprctl");
+    const QStringList args{"-j", "clients"};
+#endif
+    if (executable.isEmpty()) return {};
     QProcess query;
-    query.start(hyprctl, {"-j", "clients"});
+    query.start(executable, args);
     if (!query.waitForFinished(2000) || query.exitCode() != 0 || query.exitStatus() != QProcess::NormalExit) {
         query.kill(); query.waitForFinished(1000); return {};
     }
@@ -82,11 +88,19 @@ QJsonArray windowSources() {
     QJsonArray result;
     for (const auto& value : QJsonDocument::fromJson(bytes).array()) {
         const auto window = value.toObject();
-        const auto address = window["address"].toString();
         const auto pid = window["pid"].toInt();
-        if (!QRegularExpression("^0x[0-9a-fA-F]+$").match(address).hasMatch() || pid <= 0) continue;
-        auto title = window["title"].toString().left(256);
+        if (pid <= 0) continue;
+#ifdef HYPRCAPTURE_NIRI
+        const auto id = window["id"].toInteger(-1);
+        if (id < 0) continue;
+        const auto address = QString::number(id);
+        const auto app = window["app_id"].toString().left(128);
+#else
+        const auto address = window["address"].toString();
+        if (!QRegularExpression("^0x[0-9a-fA-F]+$").match(address).hasMatch()) continue;
         const auto app = window["class"].toString().left(128);
+#endif
+        auto title = window["title"].toString().left(256);
         if (title.isEmpty()) title = app;
         result.append(QJsonObject{{"name", "window:" + address}, {"description", "Window · " + title + " — " + app}, {"pid", pid}});
         if (result.size() >= 512) break;

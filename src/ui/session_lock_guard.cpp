@@ -22,7 +22,11 @@ bool SessionLockApplication::notify(QObject* object, QEvent* event) {
 }
 
 int SessionLockGuard::connectToCompositor() {
+#ifdef HYPRCAPTURE_NIRI
+    const auto path = qgetenv("HYPRCAPTURE_NIRI_LOCK").toStdString();
+#else
     const auto path = sessionLockSocketPath();
+#endif
     if (path.empty() || path.size() >= sizeof(sockaddr_un{}.sun_path)) return -1;
     const int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (fd < 0) return -1;

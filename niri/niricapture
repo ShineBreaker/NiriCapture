@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Niri entry point for the HyprCapture editor."""
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import signal
+import select
+import subprocess
+import sys
+import tempfile
+import threading
+from gi.repository import GLib
+
+# Resolve modules relative to the installed executable even when called via a
+# Guix/Nix profile symlink. The source checkout also works for development.
+script = Path(__file__).resolve()
+modules = script.parent / "@NIRI_MODULE_DIRECTORY@"
+sys.path.insert(0, str(modules if modules.is_dir() else script.parent))
+from capture import snapshot
+from recording import record, stop_active
+from scroll import capture_scroll, finish_active
+from session import Session, niri_request, peer
+
+
+def artifact_root():
+    for parent in (Path("/dev/shm"), Path("/tmp")):
+        root = parent / f"hyprcapture-{os.getuid()}"
+        if not parent.is_dir():
+            continue
+        root.mkdir(mode=0o700, exist_ok=True)
+        info = root.lstat()
+        if info.st_uid != os.getuid() or info.st_mode != stat.S_IFDIR | 0o700:
+            raise RuntimeError(f"expected a private capture directory at {root}")
+        return root
+    raise RuntimeError("no runtime directory for capture artifacts")
+
+
+def serve(listener, ui, env, args, session, failures):
+    worker = None
+    stop = threading.Event()
+    listener.settimeout(.1)
+    while not session.closed.is_set():
+        try:
+            channel, _ = listener.accept()
+        except TimeoutError:
+            continue
+        with channel:
+            channel.settimeout(3)
+            if peer(channel)[1] != os.getuid():
+                continue
+            try:
+                with channel.makefile("rb") as reader:
+                    command = json.loads(reader.readline(1 << 20))
+                if command["action"] == "record_stop":
+                    if not stop_active():
+                        raise RuntimeError("no active recording")
+                elif command["action"] == "record_start":
+                    if worker and worker.is_alive():
+                        raise RuntimeError("a recording is already active")
+                    failures.clear()
+                    ready = threading.Event()
+                    errors = []
+                    stop.clear()
+
+                    def run(command, ready, errors):
+                        try:
+                            # Recording may outlive both the overlay and countdown.
+                            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as guard:
+                                guard.connect(session.socket_path)
+                                if guard.recv(64) != b"unlocked:" + session.generation.encode():
+                                    raise RuntimeError("recording session closed")
+                                record(command, ui, env, args, session, ready, stop)
+                        except Exception as exc:
+                            errors.append(str(exc))
+                            failures.append(str(exc))
+                            print(f"niricapture: {exc}", file=sys.stderr)
+                        finally:
+                            ready.set()
+
+                    worker = threading.Thread(target=run, args=(command, ready, errors))
+                    worker.start()
+                    if not ready.wait(13):
+                        stop.set()
+                        raise RuntimeError("recording startup timed out")
+                    if errors:
+                        raise RuntimeError(errors[0])
+                else:
+                    raise RuntimeError("unknown capture action")
+                channel.sendall(b"ok\n")
+            except (OSError, ValueError, RuntimeError, KeyError) as exc:
+                try:
+                    channel.sendall(str(exc).encode()[:1024] + b"\n")
+                except OSError:
+                    stop.set()
+    if worker:
+        worker.join()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+        epilog="Additional hyprcapture-ui settings, e.g. --clipboard 0, are forwarded to the editor.")
+    parser.add_argument("--mode", "-m", choices=("region", "window", "fullscreen"), default="region")
+    parser.add_argument("--scroll", action="store_true", help="select a scrolling area; run again to finish and edit")
+    parser.add_argument("--quick", action="store_true", help="capture fullscreen or the focused window immediately")
+    parser.add_argument("--record", action="store_true", help="open recording controls")
+    parser.add_argument("--record-toggle", action="store_true", help="stop recording or open recording controls")
+    parser.add_argument("--record-stop", action="store_true")
+    parser.add_argument("--include-cursor", choices=("0", "1"), default="0")
+    parser.add_argument("--shot-channel", action="store_true", help=argparse.SUPPRESS)
+    options, extra = parser.parse_known_args()
+    if options.scroll:
+        if options.record or options.quick or options.shot_channel or options.record_toggle or options.record_stop:
+            parser.error("--scroll requires a separate capture")
+        if finish_active():
+            return 0
+    if options.record_stop or options.record_toggle:
+        if stop_active():
+            return 0
+        if options.record_stop:
+            raise RuntimeError("no active recording")
+    if options.quick and options.mode == "region":
+        parser.error("--quick requires --mode fullscreen or --mode window")
+    args = ["--mode", options.mode, "--include-cursor", options.include_cursor, *extra]
+    ui = str(script.with_name("niricapture-ui"))
+    if options.record or options.record_toggle:
+        args.append("--record")
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="niri-", dir=artifact_root()) as tmp:
+        directory = Path(tmp)
+        session = Session(directory)
+        # A blocking CLI timeout can interrupt the picker or the editor.
+        signal.signal(signal.SIGTERM, lambda *_: session.closed.set())
+        signal.signal(signal.SIGINT, lambda *_: session.closed.set())
+        session.start()
+        try:
+            scroll_image = None
+            if options.scroll:
+                scroll_image = capture_scroll(directory, ui, session, options.include_cursor == "1")
+                if scroll_image is None:
+                    return 1
+            chosen = None
+            if not options.scroll and options.mode == "window":
+                if options.quick:
+                    chosen = niri_request("FocusedWindow")
+                else:
+                    # Interactive picks last until a click or Escape.
+                    with subprocess.Popen(["niri", "msg", "--json", "pick-window"], stdout=subprocess.PIPE) as pick:
+                        try:
+                            while True:
+                                session.check()
+                                if options.shot_channel and select.select([0], [], [], 0)[0]:
+                                    raise RuntimeError("window selection interrupted")
+                                try:
+                                    selection, _ = pick.communicate(timeout=.1)
+                                    break
+                                except subprocess.TimeoutExpired:
+                                    continue
+                            if pick.returncode:
+                                raise RuntimeError("Niri window selection failed")
+                            chosen = json.loads(selection)
+                        finally:
+                            if pick.poll() is None:
+                                pick.kill()
+                if chosen is None:
+                    if options.shot_channel:
+                        os.write(0, bytes([1]) + bytes(8))
+                        return 0
+                    return 1
+            metadata = snapshot(directory, session, options.include_cursor == "1", chosen)
+            session.check()
+            path = directory / "session.json"
+            path.write_text(json.dumps(metadata))
+            control = str(directory / "control.sock")
+            env = dict(os.environ, HYPRCAPTURE_NIRI_LOCK=session.socket_path, HYPRCAPTURE_NIRI_CONTROL=control,
+                       HYPRCAPTURE_LOCK_GENERATION=session.generation)
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(control)
+                listener.listen(4)
+                failures = []
+                server = threading.Thread(target=serve, args=(listener, ui, env, extra, session, failures))
+                server.start()
+                try:
+                    launch = [ui, *args, "--session-json-file", str(path)]
+                    if scroll_image:
+                        env["HYPRCAPTURE_NIRI_SCROLL_IMAGE"] = str(scroll_image)
+                    if options.quick or scroll_image or (chosen is not None and not (options.record or options.record_toggle)):
+                        launch.append("--quick")
+                    if options.shot_channel:
+                        launch.append("--shot-result-stdout")
+                    result = subprocess.run(launch, env=env, stdout=0 if options.shot_channel else None).returncode
+                finally:
+                    session.finished.set()
+                    server.join()
+                return result or int(bool(failures))
+        finally:
+            session.finished.set()
+            session.thread.join()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError, GLib.Error) as exc:
+        sys.exit(f"niricapture: {exc}")

@@ -57,6 +57,7 @@ Options parse(int argc, char** argv) {
     if (options.output == "-" && isatty(STDOUT_FILENO)) throw Failure(64, "refusing to write PNG to a terminal; use -o PATH");
     return options;
 }
+#ifndef HYPRCAPTURE_NIRI
 std::string luaString(const std::string& value) {
     std::string quoted = "\"";
     for (unsigned char c : value) {
@@ -67,27 +68,44 @@ std::string luaString(const std::string& value) {
     }
     return quoted + '"';
 }
-struct Hyprctl {
+#endif
+struct Trigger {
     pid_t pid = -1;
     Fd reply;
     std::string message;
     bool done = false;
     int status = 0;
-    explicit Hyprctl(const std::string& expression) {
+    explicit Trigger(std::vector<std::string> command, int input = -1) {
         int descriptors[2];
-        if (pipe2(descriptors, O_CLOEXEC | O_NONBLOCK)) throw Failure(2, "could not create hyprctl pipe");
+        if (pipe2(descriptors, O_CLOEXEC | O_NONBLOCK)) throw Failure(2, "could not create capture trigger pipe");
         reply.value = descriptors[0]; Fd writer(descriptors[1]);
         posix_spawn_file_actions_t actions;
         posix_spawn_file_actions_init(&actions);
         posix_spawn_file_actions_adddup2(&actions, writer.value, STDOUT_FILENO);
         posix_spawn_file_actions_adddup2(&actions, writer.value, STDERR_FILENO);
-        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-        std::array<char*, 4> args{const_cast<char*>("hyprctl"), const_cast<char*>("eval"), const_cast<char*>(expression.c_str()), nullptr};
-        const int result = posix_spawnp(&pid, "hyprctl", &actions, nullptr, args.data(), environ);
+        if (input >= 0)
+            posix_spawn_file_actions_adddup2(&actions, input, STDIN_FILENO);
+        else
+            posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        std::vector<char*> args;
+        for (auto& arg : command) args.push_back(arg.data());
+        args.push_back(nullptr);
+        const int result = posix_spawnp(&pid, args.front(), &actions, nullptr, args.data(), environ);
         posix_spawn_file_actions_destroy(&actions);
-        if (result) { pid = -1; throw Failure(2, "could not run hyprctl: " + std::string(std::strerror(result))); }
+        if (result) { pid = -1; throw Failure(2, "could not run " + command.front() + ": " + std::string(std::strerror(result))); }
     }
-    ~Hyprctl() { if (pid > 0 && !done) { kill(pid, SIGKILL); while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {} } }
+    ~Trigger() {
+        if (pid <= 0 || done) return;
+#ifdef HYPRCAPTURE_NIRI
+        kill(pid, SIGTERM);
+        for (int i = 0; i < 50; ++i) {
+            if (waitpid(pid, nullptr, WNOHANG) == pid) return;
+            poll(nullptr, 0, 10);
+        }
+#endif
+        kill(pid, SIGKILL);
+        while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+    }
     void update() {
         char buffer[4096]; ssize_t size;
         while ((size = read(reply.value, buffer, sizeof(buffer))) > 0) {
@@ -99,7 +117,7 @@ struct Hyprctl {
     std::string reason() const {
         auto text = message;
         for (auto& c : text) if (static_cast<unsigned char>(c) < 32) c = ' ';
-        if (text.empty()) text = "plugin not loaded or hyprctl failed";
+        if (text.empty()) text = "capture trigger exited without a result";
         return text;
     }
 };
@@ -110,12 +128,14 @@ struct Cancellation {
     ~Cancellation() {
         if (!armed) return;
         if (fd >= 0) { send(fd, "cancel", 6, MSG_NOSIGNAL | MSG_DONTWAIT); shutdown(fd, SHUT_WR); }
+#ifndef HYPRCAPTURE_NIRI
         // Scoped plugin cancellation also covers a helper still starting Qt.
         try {
-            Hyprctl cancel("hl.plugin.hyprcapture.shot_cancel(" + luaString(socket) + ")");
+            Trigger cancel({"hyprctl", "eval", "hl.plugin.hyprcapture.shot_cancel(" + luaString(socket) + ")"});
             const auto end = Clock::now() + std::chrono::milliseconds(300);
             do { cancel.update(); if (cancel.done) break; poll(nullptr, 0, 10); } while (Clock::now() < end);
         } catch (...) {}
+#endif
     }
 };
 void checkWait(Clock::time_point deadline) {
@@ -153,7 +173,18 @@ int run(const Options& options) {
     unlink((name + "/payload").c_str());
     Fd connection;
     Cancellation cancellation{socketPath.path};
-    Hyprctl trigger("hl.plugin.hyprcapture.shot(" + luaString(socketPath.path) + "," + luaString(options.mode) + "," + (options.editor ? "true" : "false") + ")");
+#ifdef HYPRCAPTURE_NIRI
+    const auto launcher = std::filesystem::canonical("/proc/self/exe").parent_path() / "niricapture";
+    std::vector<std::string> command{launcher.string(), "--shot-channel", "--mode", options.mode,
+                                     "--in-place-edit-toolbar", options.editor ? "1" : "0"};
+    Fd input(hyprcapture::shot::connectResult(socketPath.path));
+    if (input.value < 0) throw Failure(2, "could not connect result socket");
+    Trigger trigger(std::move(command), input.value);
+    close(input.value);
+    input.value = -1;
+#else
+    Trigger trigger({"hyprctl", "eval", "hl.plugin.hyprcapture.shot(" + luaString(socketPath.path) + "," + luaString(options.mode) + "," + (options.editor ? "true" : "false") + ")"});
+#endif
     cancellation.armed = true;
     std::string header, error;
     uint64_t received = 0, expected = 0;

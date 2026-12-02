@@ -5,6 +5,7 @@
 #include "ui/i18n.hpp"
 #include "ui/screenshot_notification.hpp"
 
+#include "ui/layer_screen.hpp"
 #include <LayerShellQt/Window>
 
 #include <QApplication>
@@ -512,7 +513,7 @@ ResultThumbnail::ResultThumbnail(const QPixmap &pixmap, QString path, QString re
         windowHandle()->setScreen(targetScreen);
     if (auto* layerWindow = LayerShellQt::Window::get(windowHandle())) {
         if (targetScreen)
-            layerWindow->setScreen(targetScreen);
+            hyprcapture::ui::setLayerScreen(layerWindow, targetScreen);
         layerWindow->setScope("hyprcapture-thumbnail");
         layerWindow->setLayer(LayerShellQt::Window::LayerOverlay);
         layerWindow->setAnchors(

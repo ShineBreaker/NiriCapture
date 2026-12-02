@@ -73,7 +73,13 @@ bool parentChainTrusted(const std::filesystem::path& path, std::filesystem::path
 
         struct stat st {};
         const auto  native = current.string();
-        if (stat(native.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || !isTrustedOwner(st, current, immutableBoundary) || hasWritableGroupOrOther(st.st_mode))
+        if (stat(native.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || !isTrustedOwner(st, current, immutableBoundary))
+            return false;
+        // Guix bind-mounts its root-owned store read-only outside the daemon.
+        struct statvfs fs {};
+        if (current == "/gnu/store" && st.st_uid == 0 && statvfs(native.c_str(), &fs) == 0 && (fs.f_flag & ST_RDONLY))
+            return true;
+        if (hasWritableGroupOrOther(st.st_mode))
             return false;
         if (current == current.root_path())
             break;

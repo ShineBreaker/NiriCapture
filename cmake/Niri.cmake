@@ -1,0 +1,13 @@
+# The Niri launcher and the shared Qt helper are installed together.
+set_target_properties(hyprcapture-ui PROPERTIES OUTPUT_NAME niricapture-ui)
+target_compile_definitions(hyprcapture-ui PRIVATE HYPRCAPTURE_NIRI=1)
+file(RELATIVE_PATH NIRI_MODULE_DIRECTORY "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_DATADIR}/niricapture")
+configure_file(niri/niricapture "${CMAKE_CURRENT_BINARY_DIR}/niricapture" @ONLY)
+install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/niricapture" DESTINATION ${CMAKE_INSTALL_BINDIR})
+set(niri_modules session.py capture.py recording.py scroll.py)
+foreach(module IN LISTS niri_modules)
+  configure_file(niri/${module} "${CMAKE_CURRENT_BINARY_DIR}/${module}" COPYONLY)
+  install(FILES "niri/${module}" DESTINATION ${CMAKE_INSTALL_DATADIR}/niricapture)
+endforeach()
+target_compile_definitions(hyprcapture-shot PRIVATE HYPRCAPTURE_NIRI=1)
+set_target_properties(hyprcapture-shot PROPERTIES OUTPUT_NAME niricapture-shot)

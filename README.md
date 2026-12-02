@@ -1,5 +1,7 @@
 # HyprCapture
 
+For the Niri client in this fork, see the build instructions, key bindings, tested features and upstream merge workflow in [Niri 支持说明](niri/README.md).
+
 > [!IMPORTANT]
 > `master` targets the latest official Hyprland release, currently v0.57.2 (`hyprwm/Hyprland` `11cbc6c5`); `flake.lock` pins that release.
 > For Hyprland's development `main`, use the `hyprland-master` branch.

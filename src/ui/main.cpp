@@ -1,3 +1,7 @@
+#ifdef HYPRCAPTURE_NIRI
+#include "niri/dispatch.hpp"
+#include "niri/stitch.hpp"
+#endif
 #include "shared/session_startup.hpp"
 #include "ui/shot_result.hpp"
 #include "shared/protocol.hpp"
@@ -17,6 +21,7 @@
 #include "ui/screenshot_notification.hpp"
 
 #include <LayerShellQt/Shell>
+#include "ui/layer_screen.hpp"
 #include <LayerShellQt/Window>
 
 #include <QApplication>
@@ -222,7 +227,12 @@ DispatchCommandResult dispatchRecordingStart(const QString& requestPath) {
     if (!hyprcapture::ui::isPrivateRuntimeFile(requestPath, MAX_RECORD_REQUEST_BYTES))
         return {.success = false, .error = QStringLiteral("invalid record request")};
 
+#ifdef HYPRCAPTURE_NIRI
+    const auto error = hyprcapture::niri::dispatch(QStringLiteral("record_start"), requestPath);
+    return {.success = error.isEmpty(), .error = error};
+#else
     return evalHyprcaptureLuaFunction(QStringLiteral("record_start"), requestPath);
+#endif
 }
 
 class RecordingCountdownDisplay final : public QWidget {
@@ -242,7 +252,7 @@ class RecordingCountdownDisplay final : public QWidget {
             windowHandle()->setScreen(screen);
         if (auto* layerWindow = LayerShellQt::Window::get(windowHandle())) {
             if (screen)
-                layerWindow->setScreen(screen);
+                hyprcapture::ui::setLayerScreen(layerWindow, screen);
             layerWindow->setScope("hyprcapture-countdown");
             layerWindow->setLayer(LayerShellQt::Window::LayerOverlay);
             layerWindow->setAnchors(LayerShellQt::Window::Anchors{LayerShellQt::Window::AnchorTop} | LayerShellQt::Window::AnchorBottom |
@@ -881,11 +891,17 @@ int main(int argc, char** argv) {
     // This standalone helper owns its process policy, before Qt starts threads.
     // FFmpeg transcodes and every temporary/thumbnail writer inherit it.
     umask(0077);
+#ifdef HYPRCAPTURE_NIRI
+    if (argc == 4 && std::string_view(argv[1]) == "--niri-stitch")
+        return hyprcapture::niri::stitch(QSize(QString::fromLatin1(argv[2]).toInt(), QString::fromLatin1(argv[3]).toInt()));
+#endif
     if (hasArgument(argc, argv, "--shot-result-stdout")) hyprcapture::ui::enableShotResult(STDOUT_FILENO);
     if (argc > 1 && (std::string_view(argv[1]) == "--sound-meter" || std::string_view(argv[1]) == "--sound-list" || std::string_view(argv[1]) == "--sound-capture" || std::string_view(argv[1]) == "--sound-finalize"))
         return hyprcapture::audio::runHelper(argc, argv);
     qputenv("QT_WAYLAND_SHELL_INTEGRATION", "layer-shell");
-#if LAYERSHELLQTINTERFACE_ENABLE_DEPRECATED_SINCE(6, 6)
+#ifndef LAYERSHELLQTINTERFACE_ENABLE_DEPRECATED_SINCE
+    LayerShellQt::Shell::useLayerShell();
+#elif LAYERSHELLQTINTERFACE_ENABLE_DEPRECATED_SINCE(6, 6)
     LayerShellQt::Shell::useLayerShell();
 #endif
 
@@ -1252,6 +1268,19 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+#ifdef HYPRCAPTURE_NIRI
+    if (defaults.windowBackground == hyprcapture::WindowBackground::Real ||
+        defaults.recordWindowBackend == hyprcapture::RecordWindowBackend::GsrVisible ||
+        defaults.screenshotFormat == "heic") {
+        qWarning("Niri capture supports SDR, isolated window streams and solid or transparent window backgrounds");
+        return 1;
+    }
+    const auto snapshot = hyprcapture::decodeSessionJson(sessionJson.toStdString());
+    if (!snapshot || snapshot->monitors.empty()) {
+        qWarning("Start a capture with niricapture inside the Niri session");
+        return 1;
+    }
+#endif
     const auto shotCancelled = [&] {
         if (!hyprcapture::ui::shotResultEnabled()) return false;
         if (!sessionLock.cancelled() && !hyprcapture::ui::shotPeerCancelled()) return false;

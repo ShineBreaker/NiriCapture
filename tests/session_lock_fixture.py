@@ -13,7 +13,8 @@ class SessionLockFixture:
         directory.mkdir(parents=True, mode=0o700)
         self.env = dict(os.environ, XDG_RUNTIME_DIR=self.temporary.name, HYPRLAND_INSTANCE_SIGNATURE='test', HYPRCAPTURE_LOCK_GENERATION='fixture')
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        self.server.bind(str(directory / 'hyprcapture-lock.sock'))
+        self.env['HYPRCAPTURE_NIRI_LOCK'] = str(directory / 'hyprcapture-lock.sock')
+        self.server.bind(self.env['HYPRCAPTURE_NIRI_LOCK'])
         self.server.listen()
         self.server.settimeout(.1)
         self.clients = []

@@ -2,6 +2,7 @@
 
 #include "ui/clipboard_utils.hpp"
 
+#include "ui/layer_screen.hpp"
 #include <LayerShellQt/Window>
 
 #include <QApplication>
@@ -238,7 +239,7 @@ class PinSurface final : public QWidget {
         winId();
         windowHandle()->setScreen(m_screen);
         if (auto* layer = LayerShellQt::Window::get(windowHandle())) {
-            layer->setScreen(m_screen);
+            hyprcapture::ui::setLayerScreen(layer, m_screen.data());
             layer->setScope(QStringLiteral("hyprcapture-pin"));
             layer->setLayer(LayerShellQt::Window::LayerOverlay);
             layer->setAnchors(LayerShellQt::Window::Anchors{LayerShellQt::Window::AnchorTop} |

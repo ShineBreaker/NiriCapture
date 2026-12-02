@@ -1,3 +1,6 @@
+#ifdef HYPRCAPTURE_NIRI
+#include "niri/dispatch.hpp"
+#endif
 #include "ui/capture_output.hpp"
 #include "ui/shot_result.hpp"
 #include "shared/shot_options.hpp"
@@ -34,6 +37,7 @@
 #include "shared/protocol.hpp"
 #include "shared/audio_source.hpp"
 
+#include "ui/layer_screen.hpp"
 #include <LayerShellQt/Window>
 
 #include <QApplication>
@@ -626,7 +630,12 @@ DispatchCommandResult dispatchRecordingStart(const QString& requestPath) {
     if (requestPath.isEmpty())
         return {.success = false, .error = QStringLiteral("record request missing")};
 
+#ifdef HYPRCAPTURE_NIRI
+    const auto error = hyprcapture::niri::dispatch(QStringLiteral("record_start"), requestPath);
+    return {.success = error.isEmpty(), .error = error};
+#else
     return evalHyprcaptureLuaFunction(QStringLiteral("record_start"), requestPath);
+#endif
 }
 
 DispatchCommandResult dispatchWindowCapture(const QString& requestPath) {
@@ -637,7 +646,12 @@ DispatchCommandResult dispatchWindowCapture(const QString& requestPath) {
 }
 
 DispatchCommandResult dispatchRecordingStop() {
+#ifdef HYPRCAPTURE_NIRI
+    const auto error = hyprcapture::niri::dispatch(QStringLiteral("record_stop"));
+    return {.success = error.isEmpty(), .error = error};
+#else
     return evalHyprcaptureLuaFunction(QStringLiteral("record_stop"));
+#endif
 }
 
 void cleanupArtifactFiles(const QStringList& paths) {
@@ -1459,6 +1473,14 @@ CaptureOverlay::CaptureOverlay(hyprcapture::CaptureDefaults defaults, bool quick
 
     QElapsedTimer preCaptureTimer;
     preCaptureTimer.start();
+#ifdef HYPRCAPTURE_NIRI
+    if (m_monitorArtifacts.size() != size_t(m_sessionMonitorCount) || m_monitorArtifacts.empty() ||
+        (m_mode == hyprcapture::CaptureMode::Window && (!selectedWindow() || selectedWindow()->image.isNull()))) {
+        qWarning("Incomplete Niri snapshot");
+        QTimer::singleShot(0, qApp, [] { QCoreApplication::exit(1); });
+        return;
+    }
+#endif
     captureScreensBeforeOverlay(lockGuard);
     if (lockGuard && lockGuard->cancelled()) return;
     traceTiming(QStringLiteral("prepare_desktop"), preCaptureTimer.elapsed());
@@ -1470,6 +1492,20 @@ CaptureOverlay::CaptureOverlay(hyprcapture::CaptureDefaults defaults, bool quick
     }
     initializeOverlay(preferredOverlayLogicalGeometry());
     traceTiming(QStringLiteral("overlay_construct"), constructorTimer.elapsed());
+#ifdef HYPRCAPTURE_NIRI
+    const auto scrollPath = qEnvironmentVariable("HYPRCAPTURE_NIRI_SCROLL_IMAGE");
+    if (!scrollPath.isEmpty()) {
+        QImage image;
+        if (!hyprcapture::ui::isPrivateRuntimeFile(scrollPath, kMaxArtifactBytes) || !image.load(scrollPath, "PNG")) {
+            QTimer::singleShot(0, qApp, [] { QCoreApplication::exit(1); });
+            return;
+        }
+        m_scrollResult = true;
+        m_scrollSdrImage = image;
+        QTimer::singleShot(0, this, [this, image] { beginInPlaceEdit(image); });
+        return;
+    }
+#endif
     if (m_quick)
         QTimer::singleShot(0, this, &CaptureOverlay::finishCapture);
 }
@@ -1532,7 +1568,7 @@ void CaptureOverlay::initializeOverlay(const QRect& overlayGeometry) {
         layerWindow->setScope("hyprcapture-ui");
         layerWindow->setLayer(LayerShellQt::Window::LayerOverlay);
         if (targetScreen)
-            layerWindow->setScreen(targetScreen);
+            hyprcapture::ui::setLayerScreen(layerWindow, targetScreen);
         layerWindow->setAnchors(LayerShellQt::Window::Anchors{LayerShellQt::Window::AnchorTop} | LayerShellQt::Window::AnchorBottom |
                                 LayerShellQt::Window::AnchorLeft | LayerShellQt::Window::AnchorRight);
         layerWindow->setExclusiveZone(-1);
@@ -1710,7 +1746,10 @@ void CaptureOverlay::parseSessionJson(const QString& json) {
     }
     m_regionCaptureAvailable = decoded->regionCaptureAvailable;
     m_scrollSessionVersion = decoded->scrollSessionVersion;
-    m_defaults = decoded->defaults;
+#ifdef HYPRCAPTURE_NIRI
+    if (!qEnvironmentVariableIsSet("HYPRCAPTURE_NIRI_CONTROL"))
+#endif
+        m_defaults = decoded->defaults;
     m_mode = m_defaults.mode;
     if (decoded->cursorPosition) {
         QPoint cursorPosition;
@@ -1799,6 +1838,10 @@ void CaptureOverlay::parseSessionJson(const QString& json) {
             m_windowArtifacts.push_back(std::move(artifact));
     }
 
+#ifdef HYPRCAPTURE_NIRI
+    if (m_mode == hyprcapture::CaptureMode::Window && m_windowArtifacts.size() == 1)
+        m_selectedWindowIndex = 0;
+#endif
     cleanupArtifactFiles(artifactFiles);
 }
 
@@ -2073,7 +2116,11 @@ void CaptureOverlay::buildToolbar() {
     m_windowBackground = new InlineSelect(this, m_toolbar);
     m_windowBackground->setObjectName("windowBackground");
     m_windowBackground->setPrefix("Bg");
+#ifdef HYPRCAPTURE_NIRI
+    m_windowBackground->addItems(QStringList{"follow-system", "white", "black", "transparent"});
+#else
     m_windowBackground->addItems(QStringList{"follow-system", "white", "black", "real", "transparent"});
+#endif
     m_windowBackground->setCurrentText(qString(hyprcapture::toString(m_defaults.windowBackground)));
     m_windowBackground->setOnChanged([this] {
         if (m_record)
@@ -2697,6 +2744,12 @@ void CaptureOverlay::updateToolbarControlsForMode() {
         button->setVisible(visible);
         button->setFixedSize(visible ? QSize(36, 32) : QSize(0, 0));
         button->setChecked(mode == m_mode);
+#ifdef HYPRCAPTURE_NIRI
+        if (mode == hyprcapture::CaptureMode::Window && m_windowArtifacts.empty()) {
+            button->setEnabled(false);
+            button->setToolTip(QStringLiteral("Select a Niri window with niricapture --mode window"));
+        }
+#endif
     }
     if (m_fullscreenScope) {
         const bool visible = !m_scrollResult && hasMultipleMonitors() && (m_defaults.fushionMode || m_mode == hyprcapture::CaptureMode::Fullscreen);
@@ -3089,7 +3142,11 @@ void CaptureOverlay::updateRecordOptionsVisibility() {
     updateSelect(m_recordFormat, visible);
     updateSelect(m_recordFps, visible);
     updateSelect(m_recordDuration, imageAnimation);
+#ifdef HYPRCAPTURE_NIRI
+    updateSelect(m_recordBackend, false);
+#else
     updateSelect(m_recordBackend, visible && !imageAnimation);
+#endif
     updateSelect(m_soundMode, visible);
     updateSelect(m_soundOutput, visible);
     updateSelect(m_soundInput, visible);
@@ -4367,6 +4424,9 @@ hyprcapture::FilenameMetadata CaptureOverlay::resolvedFilenameMetadata() const {
 
 bool CaptureOverlay::hydrateWindowArtifact(WindowArtifact& window) {
     ScopedUiTiming timing("overlay.render.hydrate");
+#ifdef HYPRCAPTURE_NIRI
+    return !window.image.isNull();
+#endif
     const bool keepImage = !window.image.isNull();
     const bool needsBackground = currentWindowBackground() == hyprcapture::WindowBackground::Real && window.realBackground.isNull();
     if (keepImage && (!needsBackground || window.realBackgroundAttempted))
@@ -4906,6 +4966,9 @@ QImage CaptureOverlay::renderResultImage(bool hdr) {
         if (!windowArtifact)
             return {};
         if (!hydrateWindowArtifact(*windowArtifact) && windowArtifact->image.isNull()) {
+#ifdef HYPRCAPTURE_NIRI
+            return {};
+#endif
             if (hasOverviewSelectionGeometry(*windowArtifact))
                 return {};
             return renderDesktopRectAtDisplayResolution(windowFrameGeometry(*windowArtifact), hdr);
