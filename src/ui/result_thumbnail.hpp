@@ -93,6 +93,8 @@ class ResultThumbnail final : public QWidget {
     SwipeBackdrop* m_swipeBackdrop = nullptr;
     TranscodeProgressOverlay* m_transcodeOverlay = nullptr;
     QLabel* m_imageLabel = nullptr;
+    QLabel* m_copyFeedback = nullptr;
+    QTimer m_copyFeedbackTimer;
     QWidget* m_menuShell = nullptr;
     QWidget* m_menuPanel = nullptr;
     QWidget* m_openWithPanel = nullptr;

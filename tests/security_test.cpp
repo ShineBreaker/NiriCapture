@@ -37,7 +37,7 @@ void require(bool condition, const char* message) {
     std::exit(1);
 }
 
-void testXdgNixProfile() {
+void testProfileLookup() {
     // Keep all ancestors trusted; /tmp is rejected by the executable policy.
     const auto mask = umask(0077);
     const auto trustedHome = [](const QString& path) {
@@ -85,6 +85,12 @@ void testXdgNixProfile() {
     require(hyprcapture::ui::trustedSystemProgram(name) == tool.fileName(), "empty XDG state home uses default profile");
     qunsetenv("XDG_STATE_HOME");
     require(hyprcapture::ui::trustedSystemProgram(name) == tool.fileName(), "unset XDG state home uses default profile");
+    for (const QString& subdir : {QStringLiteral("/.guix-home/profile/bin"), QStringLiteral("/.guix-profile/bin")}) {
+        const QString guixBin = home + subdir;
+        require(QDir().mkpath(guixBin) && tool.rename(guixBin + QLatin1Char('/') + name), "executable moves to Guix profile");
+        require(hyprcapture::ui::trustedSystemProgram(name) == tool.fileName(), "Guix profile executable is resolved");
+        require(paths.contains(guixBin), "Guix profile reaches child processes");
+    }
     oldHome.isNull() ? qunsetenv("HOME") : qputenv("HOME", oldHome);
     oldState.isNull() ? qunsetenv("XDG_STATE_HOME") : qputenv("XDG_STATE_HOME", oldState);
     umask(mask);
@@ -94,7 +100,7 @@ void testXdgNixProfile() {
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
-    testXdgNixProfile();
+    testProfileLookup();
     const auto originalMask = umask(0000);
 
     const QString path = hyprcapture::ui::runtimeFile(QStringLiteral("security"), QStringLiteral(".png"));

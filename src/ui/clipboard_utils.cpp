@@ -15,6 +15,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QImageReader>
 #include <QImageWriter>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -45,22 +46,31 @@ QString trustedExecutablePath(const QString& path) {
     return trusted ? QFile::decodeName(trusted->c_str()) : QString{};
 }
 
-QString trustedSystemProgramImpl(const QString& name) {
+QStringList trustedProgramDirectories() {
     QStringList directories;
 #ifdef HYPRCAPTURE_TRUSTED_BIN_DIRS
     directories.append(QString::fromUtf8(HYPRCAPTURE_TRUSTED_BIN_DIRS).split(QLatin1Char(':'), Qt::SkipEmptyParts));
 #endif
-    if (const QString home = QDir::homePath(); !home.isEmpty())
+    const QString home = QDir::homePath();
+    if (!home.isEmpty())
         directories.append(QDir(home).filePath(QStringLiteral(".nix-profile/bin")));
     if (const auto bin = security::xdgNixProfileBinDirectory(); !bin.empty())
         directories.append(QFile::decodeName(bin.c_str()));
+    if (!home.isEmpty()) {
+        directories.append(QDir(home).filePath(QStringLiteral(".guix-home/profile/bin")));
+        directories.append(QDir(home).filePath(QStringLiteral(".guix-profile/bin")));
+    }
+    directories.append(QStringLiteral("/run/current-system/profile/bin"));
     if (const QString user = qEnvironmentVariable("USER"); !user.isEmpty())
         directories.append(QDir(QStringLiteral("/etc/profiles/per-user")).filePath(user + QStringLiteral("/bin")));
     directories.append({QStringLiteral("/run/current-system/sw/bin"), QStringLiteral("/nix/var/nix/profiles/default/bin")});
     directories.append({QStringLiteral("/usr/local/bin"), QStringLiteral("/usr/bin"), QStringLiteral("/bin")});
     directories.removeDuplicates();
+    return directories;
+}
 
-    for (const QString& dir : directories) {
+QString trustedSystemProgramImpl(const QString& name) {
+    for (const QString& dir : trustedProgramDirectories()) {
         const QString trusted = trustedExecutablePath(QDir(dir).filePath(name));
         if (!trusted.isEmpty())
             return trusted;
@@ -368,8 +378,15 @@ bool savePng(const QImage& image, const QString& path) {
     return true;
 }
 
+QClipboard* writableQtClipboard() {
+    // A Wayland layer surface without keyboard focus cannot claim the selection.
+    if (QGuiApplication::platformName().startsWith(QStringLiteral("wayland")) && !QGuiApplication::focusWindow())
+        return nullptr;
+    return QGuiApplication::clipboard();
+}
+
 bool copyImageToQtClipboard(const QImage& image) {
-    auto* clipboard = QGuiApplication::clipboard();
+    auto* clipboard = writableQtClipboard();
     if (!clipboard)
         return false;
     clipboard->setImage(image);
@@ -461,20 +478,7 @@ QString trustedSystemProgram(const QString& name) {
 QProcessEnvironment trustedProcessEnvironment() {
     const auto source = QProcessEnvironment::systemEnvironment();
     QProcessEnvironment env;
-    QStringList directories;
-#ifdef HYPRCAPTURE_TRUSTED_BIN_DIRS
-    directories.append(QString::fromUtf8(HYPRCAPTURE_TRUSTED_BIN_DIRS).split(QLatin1Char(':'), Qt::SkipEmptyParts));
-#endif
-    if (const QString home = QDir::homePath(); !home.isEmpty())
-        directories.append(QDir(home).filePath(QStringLiteral(".nix-profile/bin")));
-    if (const auto bin = security::xdgNixProfileBinDirectory(); !bin.empty())
-        directories.append(QFile::decodeName(bin.c_str()));
-    if (const QString user = qEnvironmentVariable("USER"); !user.isEmpty())
-        directories.append(QDir(QStringLiteral("/etc/profiles/per-user")).filePath(user + QStringLiteral("/bin")));
-    directories.append({QStringLiteral("/run/current-system/sw/bin"), QStringLiteral("/nix/var/nix/profiles/default/bin")});
-    directories.append({QStringLiteral("/usr/local/bin"), QStringLiteral("/usr/bin"), QStringLiteral("/bin")});
-    directories.removeDuplicates();
-    env.insert(QStringLiteral("PATH"), directories.join(QLatin1Char(':')));
+    env.insert(QStringLiteral("PATH"), trustedProgramDirectories().join(QLatin1Char(':')));
     for (const QString& name : source.keys()) {
         if (desktopEnvironmentNameAllowed(name.toStdString()))
             env.insert(name, source.value(name));
@@ -658,6 +662,17 @@ bool copyImageToClipboard(const QImage& image) {
     return copyImageToQtClipboard(image);
 }
 
+bool copyPngToClipboard(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() <= 0 || file.size() > kMaxClipboardImageBytes)
+        return false;
+    QImageReader reader(&file, "PNG");
+    const QSize size = reader.size();
+    if (size.isEmpty() || qint64(size.width()) * size.height() > kMaxClipboardImageBytes / 4)
+        return false;
+    return copyImageToClipboard(reader.read());
+}
+
 bool copyImageFileToClipboardDetached(const QString& path, const QString& mimeType, bool removeAfterCopy, const QString& snapshotPath) {
     return copyFileWithWlCopyDetached(path, mimeType, removeAfterCopy, snapshotPath);
 }
@@ -682,7 +697,7 @@ bool copyFileUrlToClipboard(const QString& path, const QString& snapshotPath) {
         }
     }
 
-    auto* clipboard = QGuiApplication::clipboard();
+    auto* clipboard = writableQtClipboard();
     if (!clipboard)
         return false;
 

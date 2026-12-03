@@ -107,6 +107,27 @@ int main(int argc, char** argv) {
         checkCopy(replacement);
     }
 
+    // The thumbnail process starts with a reduced preview and the saved PNG path.
+    {
+        QTemporaryDir originals;
+        assert(originals.isValid());
+        const auto target = originals.filePath("original.png");
+        assert(image.save(target));
+        ResultThumbnail saved(QPixmap::fromImage(image.scaled(120, 75)), target, {}, {}, 0);
+        auto* panel = saved.findChild<QWidget*>("thumbnailMenuShell");
+        assert(panel);
+        bool clicked = false;
+        for (auto* button : panel->findChildren<QPushButton*>()) {
+            if (button->text() == "Copy image") {
+                QApplication::clipboard()->clear();
+                button->click();
+                assert(QApplication::clipboard()->image().convertToFormat(image.format()) == image);
+                clicked = true;
+            }
+        }
+        assert(clicked);
+    }
+
     // Large radii use circular caps on both wide and tall images. The border
     // must follow the same cap as the SDR image and the HDR mask.
     for (const QSize size : {QSize(160, 40), QSize(40, 160)}) {

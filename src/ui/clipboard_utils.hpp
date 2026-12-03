@@ -33,6 +33,7 @@ bool saveClipboardSnapshotDataToPath(const ClipboardSnapshotData& snapshot, cons
 QString saveClipboardSnapshot();
 bool copyTextToClipboardDetached(const QString& text);
 bool copyImageToClipboard(const QImage& image);
+bool copyPngToClipboard(const QString& path);
 bool copyImageFileToClipboardDetached(const QString& path, const QString& mimeType = QStringLiteral("image/png"), bool removeAfterCopy = false,
                                       const QString& snapshotPath = {});
 bool copyFileUrlToClipboard(const QString& path, const QString& snapshotPath = {});

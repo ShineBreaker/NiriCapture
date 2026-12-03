@@ -17,7 +17,7 @@ cmake --build build-niri
 cmake --install build-niri
 ```
 
-确保安装前缀的 `bin` 出现在 Niri 会话的 PATH 中。Guix 可用 `-DHYPRCAPTURE_TRUSTED_BIN_DIRS="$HOME/.guix-home/profile/bin:/run/current-system/profile/bin"` 指定 Qt helper 查找 wl-copy 等工具的目录。截图、缩略图与贴图需要 login1 提供合成器所属登录会话的锁定状态；启动器会验证 Niri IPC 与 Wayland 显示属于同一进程。
+确保安装前缀的 `bin` 出现在 Niri 会话的 PATH 中。Qt helper 会在 Guix Home、用户和系统 profile 中查找 `wl-copy`，使用自定义安装目录时可通过 `-DHYPRCAPTURE_TRUSTED_BIN_DIRS=...` 指定额外目录。截图、缩略图与贴图需要 login1 提供合成器所属登录会话的锁定状态；启动器会验证 Niri IPC 与 Wayland 显示属于同一进程。
 
 ## 快捷键
 

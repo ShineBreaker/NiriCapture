@@ -388,10 +388,20 @@ ResultThumbnail::ResultThumbnail(const QPixmap &pixmap, QString path, QString re
         applyLayerSize();
     }, false));
     auto* copyButton = addAction(hyprcapture::ui::uiText(m_copyFile ? "Copy file" : "Copy image"), [this] {
-        if (m_copyFile && !m_path.isEmpty())
-            hyprcapture::ui::copyFileUrlToClipboard(m_path);
-        else if (!m_copyPixmap.isNull())
-            hyprcapture::ui::copyPixmapToClipboard(m_copyPixmap);
+        bool copied;
+        if (m_copyFile)
+            copied = hyprcapture::ui::copyFileUrlToClipboard(m_path);
+        else if (m_saveCapture && !m_saveCapture->image.isNull())
+            copied = hyprcapture::ui::copyImageToClipboard(m_saveCapture->image);
+        else if (m_path.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive))
+            copied = hyprcapture::ui::copyPngToClipboard(m_path);
+        else
+            copied = hyprcapture::ui::copyPixmapToClipboard(m_copyPixmap);
+        m_copyFeedback->setText(hyprcapture::ui::uiText(copied ? "Copied" : "Failed"));
+        m_copyFeedback->setGeometry(m_imageLabel->geometry());
+        m_copyFeedback->raise();
+        m_copyFeedback->show();
+        m_copyFeedbackTimer.start(1200);
     });
     m_saveButton = addAction(hyprcapture::ui::uiText("Save"), [this] {
         if (!m_saveCapture) return;
@@ -478,6 +488,13 @@ ResultThumbnail::ResultThumbnail(const QPixmap &pixmap, QString path, QString re
     m_transcodeOverlay->hide();
     m_imageOrigin = m_imageLabel->pos();
     m_imageLabel->raise();
+    m_copyFeedback = new QLabel(m_card);
+    m_copyFeedback->setAlignment(Qt::AlignCenter);
+    m_copyFeedback->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_copyFeedback->setStyleSheet(QStringLiteral("background: rgba(0,0,0,160); color: white;"));
+    m_copyFeedback->hide();
+    m_copyFeedbackTimer.setSingleShot(true);
+    connect(&m_copyFeedbackTimer, &QTimer::timeout, m_copyFeedback, &QWidget::hide);
 
     // Use the same action buttons and styling as the existing menu.
     m_actionRow = new QWidget(this);
